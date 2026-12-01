@@ -14,6 +14,9 @@ use App\Patient;
 use App\Record;
 use App\Appointment;
 use App\Doctor;
+use App\AgendaBlock;
+use App\DrRemision;
+use App\SpecialistScheduleService;
 
 class CreateAppointmentMutation extends Mutation
 {
@@ -36,6 +39,7 @@ class CreateAppointmentMutation extends Mutation
             'value' => ['name' => 'value', 'type' => Type::string()],
             'date' => ['name' => 'date', 'type' => Type::string()],
             'time' => ['name' => 'time', 'type' => Type::string()],
+            'end_time' => ['name' => 'end_time', 'type' => Type::string()],
             'phone_confirmation' => ['name' => 'phone_confirmation', 'type' => Type::string()],
             'email_confirmation' => ['name' => 'email_confirmation', 'type' => Type::string()],
             'type' => ['name' => 'type', 'type' => Type::int()],
@@ -52,7 +56,31 @@ class CreateAppointmentMutation extends Mutation
     public function resolve($root, $args)
     {
         $currentUser = Auth::user();
-        $doctor = Doctor::where('id', $args['user_id'])->first();
+        $doctor = isset($args['user_id']) ? Doctor::where('id', $args['user_id'])->first() : null;
+        if (!$doctor) {
+            throw new \Exception('El doctor no es válido.');
+        }
+
+        if (isset($args['remision_id'], $args['date'], $args['time'])) {
+            if (!DrRemision::where('user_id', $doctor->user_id)->where('id', $args['remision_id'])->exists()) {
+                throw new \Exception('El doctor seleccionado no pertenece a esta agenda.');
+            }
+            AgendaBlock::assertInFuture($args['date'], $args['time']);
+            (new SpecialistScheduleService())->assertWithinWorkingHours(
+                $doctor->user_id,
+                $args['remision_id'],
+                $args['date'],
+                $args['time'],
+                isset($args['end_time']) ? $args['end_time'] : null
+            );
+            AgendaBlock::assertNotBlocked(
+                $doctor->user_id,
+                $args['remision_id'],
+                $args['date'],
+                $args['time'],
+                isset($args['end_time']) ? $args['end_time'] : null
+            );
+        }
         $appointmentCreator = new CreateAppointmentAsAppUser(new EloquentAppointmentRepository());
         $appUserFinder = new AppPatientFinderByUser(new EloquentAppPatientRepository());
 
@@ -61,6 +89,7 @@ class CreateAppointmentMutation extends Mutation
         $args['app_user_id'] = $appPatient->id();
         $args['user_id'] = $doctor->user_id;
         $args['name'] = $appPatient->name();
+        $args['reason'] = isset($args['reason']) ? $args['reason'] : '';
         $appointmentId = $appointmentCreator->execute($args);
 
         $patientMatch = Patient::where('user_id', $args['user_id'])->where(function ($query) use ($appPatient, $currentUser) {
